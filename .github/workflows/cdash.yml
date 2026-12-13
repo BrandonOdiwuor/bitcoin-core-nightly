@@ -523,3 +523,70 @@ jobs:
             -DCDASH_SUBMIT=ON \
             -DCDASH_CROSS_TIMEOUT=600 \
             -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+
+  cross-win64:
+    name: cross-win64
+    runs-on: ubuntu-26.04
+    # Ubuntu 26.04 ships no UCRT MinGW GCC (no g++-mingw-w64-ucrt64), so this
+    # job runs in a Debian 13 container
+    container: debian:trixie
+    timeout-minutes: 180
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # Wine needs a UTF-8 locale, or the non-ASCII path tests
+      # (dbwrapper_tests, fs_tests) fail.
+      LANG: C.UTF-8
+    steps:
+      - name: Install packages
+        run: |
+          apt-get update
+          # g++-mingw-w64-ucrt64 is built with the posix thread model, which
+          # depends requires; no update-alternatives step is needed. wine runs
+          # the unit tests (64-bit only, no wine32/i386 multiarch needed).
+          apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build g++ pkg-config python3 git \
+            g++-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 wine wine64 \
+            curl ca-certificates make automake autoconf libtool bison \
+            patch xz-utils bzip2 zstd
+          git config --global --add safe.directory '*'
+          x86_64-w64-mingw32ucrt-g++ -v 2>&1 | grep 'Thread model: posix'
+          wine --version
+
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bitcoin/bitcoin
+          path: bitcoin
+          fetch-depth: 0
+
+      - name: Cache depends
+        uses: actions/cache@v4
+        with:
+          path: |
+            bitcoin/depends/built
+            bitcoin/depends/sources
+          key: depends-x86_64-w64-mingw32ucrt-${{ runner.os }}-${{ hashFiles('bitcoin/depends/Makefile', 'bitcoin/depends/*.mk', 'bitcoin/depends/packages/**', 'bitcoin/depends/patches/**') }}
+          restore-keys: |
+            depends-x86_64-w64-mingw32ucrt-${{ runner.os }}-
+
+      - name: Build depends (x86_64-w64-mingw32ucrt)
+        run: |
+          make -C bitcoin/depends HOST=x86_64-w64-mingw32ucrt NO_QT=1 -j"$(nproc)"
+          test -f bitcoin/depends/x86_64-w64-mingw32ucrt/toolchain.cmake
+
+      - name: Set build name
+        id: buildname
+        run: |
+          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+          echo "name=${OS}-win64-gcc-cross-ninja" >> "$GITHUB_OUTPUT"
+
+      - name: Run dashboard
+        run: |
+          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
+            ctest -S "$PWD/cmake/cdash.cmake" -V \
+            -DCDASH_PROFILE=cross-win64 \
+            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
+            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
+            -DCDASH_SUBMIT=ON \
+            -DCDASH_CROSS_TIMEOUT=600 \
+            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
