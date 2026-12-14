@@ -22,6 +22,10 @@ endif()
 if(NOT DEFINED CDASH_COVERAGE_SUBMIT)
   set(CDASH_COVERAGE_SUBMIT ON)
 endif()
+# Debugging aid: still run the tests when the build failed.
+if(NOT DEFINED CDASH_CONTINUE_ON_FAILURE)
+  set(CDASH_CONTINUE_ON_FAILURE OFF)
+endif()
 
 if(NOT DEFINED CDASH_INSTRUMENTATION)
   set(CDASH_INSTRUMENTATION ON)
@@ -128,11 +132,42 @@ if(NOT _submit_url)
   set(_submit_url "http://127.0.0.1:8080/submit.php?project=core")
 endif()
 
+set(_cdash_base "")
+set(_cdash_url "")
+if(_submit_url MATCHES "^(.*)/submit\\.php\\?(.*&)?project=([^&]+)")
+  set(_cdash_base "${CMAKE_MATCH_1}")
+  set(_cdash_url "${CMAKE_MATCH_1}/index.php?project=${CMAKE_MATCH_3}")
+endif()
+
+# Submit one part. A failed submit is recorded (global properties, since
+# coverage.cmake calls this from nested functions) instead of being ignored.
 function(cdash_submit_part part)
   if(NOT CDASH_SUBMIT)
     return()
   endif()
-  ctest_submit(PARTS ${part} RETRY_COUNT 3 RETRY_DELAY 5)
+  set(_rv 0)
+  set(_err 0)
+  set(_id "")
+  ctest_submit(PARTS ${part} RETRY_COUNT 3 RETRY_DELAY 5
+    BUILD_ID _id RETURN_VALUE _rv CAPTURE_CMAKE_ERROR _err)
+  if(NOT _rv EQUAL 0 OR _err EQUAL -1)
+    set_property(GLOBAL APPEND PROPERTY CDASH_SUBMIT_FAILED ${part})
+    message(WARNING "Submitting ${part} to CDash failed (rc ${_rv})")
+  elseif(_id)
+    set_property(GLOBAL PROPERTY CDASH_BUILD_ID "${_id}")
+  endif()
+endfunction()
+
+# GitHub Actions error annotation. Printed by a child process so the line
+# starts with "::" (message() would prefix it with "-- ").
+function(cdash_annotate title text)
+  if(NOT "$ENV{GITHUB_ACTIONS}" STREQUAL "true")
+    return()
+  endif()
+  string(REPLACE "%" "%25" text "${text}")
+  string(REPLACE "\r" "%0D" text "${text}")
+  string(REPLACE "\n" "%0A" text "${text}")
+  execute_process(COMMAND ${CMAKE_COMMAND} -E echo "::error title=${title}::${text}")
 endfunction()
 
 get_filename_component(_launchers "${CMAKE_CURRENT_LIST_DIR}/enable_launchers.cmake" ABSOLUTE)
@@ -346,22 +381,57 @@ set(CTEST_SUBMIT_URL "${_submit_url}")
 cdash_submit_part(Start)
 
 if(CTEST_UPDATE_COMMAND)
-  ctest_update()
+  ctest_update(CAPTURE_CMAKE_ERROR _update_err)
   cdash_submit_part(Update)
 endif()
 
-ctest_configure(RETURN_VALUE configure_result)
+# Every stage is submitted even after a failure, so CDash shows how far the
+# run got. CAPTURE_CMAKE_ERROR keeps internal CTest errors from ending the
+# script before Done is submitted; they count as a failure of that stage.
+ctest_configure(RETURN_VALUE configure_result CAPTURE_CMAKE_ERROR _configure_err)
+if(_configure_err EQUAL -1 AND NOT configure_result)
+  set(configure_result -1)
+endif()
 cdash_submit_part(Configure)
 
-ctest_build(
-  PARALLEL_LEVEL ${CDASH_JOBS}
-  NUMBER_ERRORS build_errors
-  NUMBER_WARNINGS build_warnings
-  RETURN_VALUE build_result
-)
-cdash_submit_part(Build)
+set(_build_status "skipped")
+set(build_errors 0)
+set(build_warnings 0)
+if(NOT configure_result EQUAL 0)
+  set(_configure_status "failed")
+  set(_skip_reason "configure failed")
+else()
+  set(_configure_status "ok")
+  ctest_build(
+    PARALLEL_LEVEL ${CDASH_JOBS}
+    NUMBER_ERRORS build_errors
+    NUMBER_WARNINGS build_warnings
+    RETURN_VALUE build_result
+    CAPTURE_CMAKE_ERROR _build_err
+  )
+  if(_build_err EQUAL -1 AND NOT build_result)
+    set(build_result -1)
+  endif()
+  cdash_submit_part(Build)
+  # Errors seen by the launchers fail the build even if the tool exited 0.
+  if(build_result EQUAL 0 AND build_errors EQUAL 0)
+    set(_build_status "ok")
+  else()
+    set(_build_status "failed")
+    set(_skip_reason "build failed")
+  endif()
+endif()
 
-if(CDASH_PROFILE STREQUAL "unit-asan")
+set(_run_tests FALSE)
+if(_build_status STREQUAL "ok" OR (_build_status STREQUAL "failed" AND CDASH_CONTINUE_ON_FAILURE))
+  set(_run_tests TRUE)
+endif()
+set(_test_err 0)
+set(test_defects 0)
+
+if(NOT _run_tests)
+  message(STATUS "Tests: skipped, ${_skip_reason}")
+elseif(CDASH_PROFILE STREQUAL "unit-asan")
   set(CTEST_MEMORYCHECK_TYPE "AddressSanitizer")
   set(CTEST_MEMORYCHECK_SANITIZER_OPTIONS
     "verbosity=1:symbolize=1:detect_leaks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1:abort_on_error=1")
@@ -369,7 +439,8 @@ if(CDASH_PROFILE STREQUAL "unit-asan")
     set(ENV{LSAN_OPTIONS}
       "suppressions=${CTEST_SOURCE_DIRECTORY}/test/sanitizer_suppressions/lsan")
   endif()
-  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result
+    DEFECT_COUNT test_defects CAPTURE_CMAKE_ERROR _test_err)
   cdash_submit_part(MemCheck)
 elseif(CDASH_PROFILE STREQUAL "unit-ubsan")
   set(CTEST_MEMORYCHECK_TYPE "UndefinedBehaviorSanitizer")
@@ -379,7 +450,8 @@ elseif(CDASH_PROFILE STREQUAL "unit-ubsan")
       ":suppressions=${CTEST_SOURCE_DIRECTORY}/test/sanitizer_suppressions/ubsan")
   endif()
   set(CTEST_MEMORYCHECK_SANITIZER_OPTIONS "${_ubsan_opts}")
-  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result
+    DEFECT_COUNT test_defects CAPTURE_CMAKE_ERROR _test_err)
   cdash_submit_part(MemCheck)
 elseif(CDASH_PROFILE STREQUAL "unit-tsan")
   set(CTEST_MEMORYCHECK_TYPE "ThreadSanitizer")
@@ -389,7 +461,8 @@ elseif(CDASH_PROFILE STREQUAL "unit-tsan")
       ":suppressions=${CTEST_SOURCE_DIRECTORY}/test/sanitizer_suppressions/tsan")
   endif()
   set(CTEST_MEMORYCHECK_SANITIZER_OPTIONS "${_tsan_opts}")
-  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result
+    DEFECT_COUNT test_defects CAPTURE_CMAKE_ERROR _test_err)
   cdash_submit_part(MemCheck)
 elseif(CDASH_PROFILE STREQUAL "unit-valgrind")
   find_program(CTEST_MEMORYCHECK_COMMAND valgrind REQUIRED)
@@ -401,7 +474,8 @@ elseif(CDASH_PROFILE STREQUAL "unit-valgrind")
     set(CTEST_MEMORYCHECK_SUPPRESSIONS_FILE
       "${CTEST_SOURCE_DIRECTORY}/test/sanitizer_suppressions/valgrind.supp")
   endif()
-  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+  ctest_memcheck(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result
+    DEFECT_COUNT test_defects CAPTURE_CMAKE_ERROR _test_err)
   cdash_submit_part(MemCheck)
 elseif(CDASH_PROFILE STREQUAL "unit-coverage")
   run_unit_coverage()
@@ -430,15 +504,17 @@ elseif(CDASH_PROFILE STREQUAL "functional" OR CDASH_PROFILE STREQUAL "functional
     EXCLUDE_LABEL "extended"
     PARALLEL_LEVEL ${CDASH_JOBS}
     RETURN_VALUE test_result
+    CAPTURE_CMAKE_ERROR _test_err
   )
   cdash_submit_part(Test)
 elseif(CDASH_PROFILE STREQUAL "cross-aarch64")
   if(_cross_run_tests)
     set(CTEST_TEST_TIMEOUT 600)
     if(_cross_exclude)
-      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} EXCLUDE "${_cross_exclude}" RETURN_VALUE test_result)
+      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} EXCLUDE "${_cross_exclude}" RETURN_VALUE test_result
+        CAPTURE_CMAKE_ERROR _test_err)
     else()
-      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result CAPTURE_CMAKE_ERROR _test_err)
     endif()
     cdash_submit_part(Test)
   else()
@@ -454,16 +530,17 @@ elseif(_is_cross)
     endif()
     set(CTEST_TEST_TIMEOUT 600)
     if(_cross_exclude)
-      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} EXCLUDE "${_cross_exclude}" RETURN_VALUE test_result)
+      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} EXCLUDE "${_cross_exclude}" RETURN_VALUE test_result
+        CAPTURE_CMAKE_ERROR _test_err)
     else()
-      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+      ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result CAPTURE_CMAKE_ERROR _test_err)
     endif()
     cdash_submit_part(Test)
   else()
     message(STATUS "${CDASH_PROFILE}: no emulator, skipping tests")
   endif()
 else()
-  ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result)
+  ctest_test(PARALLEL_LEVEL ${CDASH_JOBS} RETURN_VALUE test_result CAPTURE_CMAKE_ERROR _test_err)
   cdash_submit_part(Test)
 endif()
 
@@ -477,6 +554,158 @@ message(STATUS "configure=${configure_result} build=${build_result} "
                "errors=${build_errors} warnings=${build_warnings} "
                "test=${test_result} coverage=${coverage_result}")
 
-if(configure_result OR build_result OR test_result OR coverage_result)
-  message(FATAL_ERROR "Dashboard failed")
+# Classify the run: the first failed stage, else a failed submit (infra).
+set(_test_status "skipped")
+set(_test_detail "${_skip_reason}")
+if(_run_tests AND NOT DEFINED test_result)
+  set(_test_detail "no tests run for this profile")
+elseif(_run_tests)
+  set(_test_detail "rc ${test_result}")
+  if(test_defects GREATER 0)
+    string(APPEND _test_detail ", ${test_defects} memcheck defects")
+  endif()
+  if(_test_err EQUAL -1 OR NOT test_result EQUAL 0 OR test_defects GREATER 0)
+    set(_test_status "failed")
+    # Dashboard runs name the list of failed tests after the tag (time stamp).
+    file(STRINGS "${CTEST_BINARY_DIRECTORY}/Testing/TAG" _tag LIMIT_COUNT 1)
+    set(_failed_log "${CTEST_BINARY_DIRECTORY}/Testing/Temporary/LastTestsFailed_${_tag}.log")
+    if(_tag AND EXISTS "${_failed_log}")
+      file(STRINGS "${_failed_log}" _failed_tests)
+      list(TRANSFORM _failed_tests REPLACE "^[0-9]+:" "")
+      list(LENGTH _failed_tests _n)
+      list(SUBLIST _failed_tests 0 10 _failed_tests)
+      string(REPLACE ";" ", " _failed_tests "${_failed_tests}")
+      string(APPEND _test_detail ", ${_n} failed: ${_failed_tests}")
+    endif()
+  else()
+    set(_test_status "ok")
+  endif()
+endif()
+set(_coverage_status "n/a")
+if(CDASH_PROFILE MATCHES "coverage$")
+  if(NOT DEFINED coverage_result AND _run_tests)
+    set(_coverage_status "unknown")   # coverage.cmake did not report a result
+  elseif(NOT DEFINED coverage_result)
+    set(_coverage_status "skipped")
+  elseif(coverage_result EQUAL 0)
+    set(_coverage_status "ok")
+  else()
+    set(_coverage_status "failed")
+  endif()
+endif()
+get_property(_submit_failed GLOBAL PROPERTY CDASH_SUBMIT_FAILED)
+set(_submit_failed_txt "")
+if(_submit_failed)
+  string(REPLACE ";" ", " _submit_failed_txt "failed parts: ${_submit_failed}")
+endif()
+get_property(_build_id GLOBAL PROPERTY CDASH_BUILD_ID)
+if(NOT CDASH_SUBMIT)
+  set(_submit_status "off")
+elseif(_submit_failed)
+  set(_submit_status "failed")
+elseif(NOT _build_id)
+  # CTest reports success for a 200 reply with an error body (e.g. unknown
+  # project); a real CDash answers every accepted submit with a build id.
+  set(_submit_status "failed")
+  set(_submit_failed_txt "CDash returned no build id: wrong project, or not a CDash submit URL?")
+else()
+  set(_submit_status "ok")
+endif()
+if(NOT CDASH_SUBMIT)
+  set(_cdash_url "")
+elseif(_build_id AND _cdash_base)
+  set(_cdash_url "${_cdash_base}/builds/${_build_id}")
+endif()
+
+set(_category "success")
+set(_exit 0)
+foreach(_s configure:10 build:11 test:12 coverage:14 submit:22)
+  string(REPLACE ":" ";" _s "${_s}")
+  list(GET _s 0 _stage)
+  list(GET _s 1 _code)
+  if(_category STREQUAL "success" AND _${_stage}_status STREQUAL "failed")
+    set(_category "${_stage}")
+    set(_exit ${_code})
+  endif()
+endforeach()
+
+set(_link "${_cdash_url}")
+if(NOT _cdash_url)
+  set(_link "not submitted")
+endif()
+if(_configure_status STREQUAL "failed")
+  cdash_annotate("CDash configure" "${CTEST_BUILD_NAME}: configure failed (rc ${configure_result}); build and tests skipped. ${_link}")
+endif()
+if(_build_status STREQUAL "failed")
+  set(_msg "${CTEST_BUILD_NAME}: build failed with ${build_errors} errors (rc ${build_result})")
+  if(NOT _run_tests)
+    string(APPEND _msg "; tests skipped")
+  endif()
+  cdash_annotate("CDash build" "${_msg}. ${_link}")
+endif()
+if(_test_status STREQUAL "failed")
+  cdash_annotate("CDash test" "${CTEST_BUILD_NAME}: tests failed (${_test_detail}). ${_link}")
+endif()
+if(_coverage_status STREQUAL "failed")
+  cdash_annotate("CDash coverage" "${CTEST_BUILD_NAME}: coverage step failed (rc ${coverage_result}). ${_link}")
+endif()
+if(_submit_status STREQUAL "failed")
+  cdash_annotate("CDash submit" "${CTEST_BUILD_NAME}: submitting to ${_submit_url} failed (${_submit_failed_txt})")
+endif()
+
+# cdash-result.json: stage results and the category, for CI and scripts.
+string(REPLACE "\"" "\\\"" _json_name "${CTEST_BUILD_NAME}")
+string(REPLACE ";" "\", \"" _json_parts "${_submit_failed}")
+if(_json_parts)
+  set(_json_parts "\"${_json_parts}\"")
+endif()
+file(WRITE "${CTEST_BINARY_DIRECTORY}/cdash-result.json" "{
+  \"profile\": \"${CDASH_PROFILE}\",
+  \"model\": \"${CDASH_MODEL}\",
+  \"build_name\": \"${_json_name}\",
+  \"category\": \"${_category}\",
+  \"exit_code\": ${_exit},
+  \"configure\": {\"status\": \"${_configure_status}\", \"rc\": \"${configure_result}\"},
+  \"build\": {\"status\": \"${_build_status}\", \"rc\": \"${build_result}\", \"errors\": \"${build_errors}\", \"warnings\": \"${build_warnings}\"},
+  \"test\": {\"status\": \"${_test_status}\", \"rc\": \"${test_result}\", \"defects\": \"${test_defects}\", \"detail\": \"${_test_detail}\"},
+  \"coverage\": {\"status\": \"${_coverage_status}\", \"rc\": \"${coverage_result}\"},
+  \"submit\": {\"status\": \"${_submit_status}\", \"failed_parts\": [${_json_parts}], \"detail\": \"${_submit_failed_txt}\"},
+  \"cdash_build_id\": \"${_build_id}\",
+  \"cdash_url\": \"${_cdash_url}\"
+}
+")
+
+if(DEFINED ENV{GITHUB_STEP_SUMMARY} AND NOT "$ENV{GITHUB_STEP_SUMMARY}" STREQUAL "")
+  set(_build_detail "${_build_status}")
+  if(NOT _build_status STREQUAL "skipped")
+    string(APPEND _build_detail " (${build_errors} errors, ${build_warnings} warnings)")
+  endif()
+  set(_md "### CDash ${CTEST_BUILD_NAME}: ${_category}\n\n| Stage | Result |\n|---|---|\n")
+  string(APPEND _md "| Configure | ${_configure_status} |\n")
+  string(APPEND _md "| Build | ${_build_detail} |\n")
+  string(APPEND _md "| Test | ${_test_status} (${_test_detail}) |\n")
+  if(NOT _coverage_status STREQUAL "n/a")
+    string(APPEND _md "| Coverage | ${_coverage_status} |\n")
+  endif()
+  set(_submit_detail "${_submit_status}")
+  if(_submit_failed_txt)
+    string(APPEND _submit_detail " (${_submit_failed_txt})")
+  endif()
+  string(APPEND _md "| Submit | ${_submit_detail} |\n\n")
+  if(_cdash_url)
+    string(APPEND _md "CDash: ${_cdash_url}\n\n")
+  endif()
+  file(APPEND "$ENV{GITHUB_STEP_SUMMARY}" "${_md}")
+endif()
+
+message(STATUS "CDash result: ${_category} (configure=${_configure_status} build=${_build_status} "
+               "test=${_test_status} coverage=${_coverage_status} submit=${_submit_status}) ${_link}")
+
+if(NOT _category STREQUAL "success")
+  # ctest -S can exit with a specific code from CMake 4.1; older versions exit 255.
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.1)
+    message(NOTICE "Dashboard failed: ${_category} (exit ${_exit})")
+    cmake_language(EXIT ${_exit})
+  endif()
+  message(FATAL_ERROR "Dashboard failed: ${_category}")
 endif()
