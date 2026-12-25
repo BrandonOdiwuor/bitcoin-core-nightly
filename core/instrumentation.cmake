@@ -1,0 +1,12 @@
+# Sends CMake's build timing data to CDash. Needs CMake 4.0 or newer; before
+# 4.3 it is experimental and turned on with a key for that version.
+cdash_default(CDASH_INSTRUMENTATION ON)
+if(CDASH_INSTRUMENTATION AND CMAKE_VERSION VERSION_GREATER_EQUAL 4.0)
+  if(CMAKE_VERSION VERSION_LESS 4.2)
+    set(ENV{CTEST_EXPERIMENTAL_INSTRUMENTATION} "a37d1069-1972-4901-b9c9-f194aaf2b6e0")
+  elseif(CMAKE_VERSION VERSION_LESS 4.3)
+    set(ENV{CTEST_EXPERIMENTAL_INSTRUMENTATION} "ec7aa2dc-b87f-45a3-8022-fe01c5f59984")
+  endif()
+  set(CTEST_USE_INSTRUMENTATION ON)
+  set(ENV{CTEST_USE_INSTRUMENTATION} "1")
+endif()
