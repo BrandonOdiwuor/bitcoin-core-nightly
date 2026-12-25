@@ -44,8 +44,8 @@ jobs:
           - { profile: unit-valgrind, jobs: 1, timeout: 480, packages: valgrind }
           - { profile: unit-coverage, packages: llvm }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           path: bitcoin-src
@@ -74,8 +74,8 @@ jobs:
     env:
       PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin-src/releases
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           ref: refs/pull/35762/head
@@ -102,8 +102,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           path: bitcoin-src
@@ -139,8 +139,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           path: bitcoin-src
@@ -156,7 +156,7 @@ jobs:
             patch xz-utils bzip2
           ls /proc/sys/fs/binfmt_misc/qemu-aarch64* || true
       - name: Cache depends
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             bitcoin-src/depends/built
@@ -183,8 +183,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           path: bitcoin-src
@@ -200,7 +200,7 @@ jobs:
             patch xz-utils bzip2
           ls /proc/sys/fs/binfmt_misc/qemu-arm
       - name: Cache depends
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             bitcoin-src/depends/built
@@ -246,14 +246,14 @@ jobs:
           git config --global --add safe.directory '*'
           x86_64-w64-mingw32ucrt-g++ -v 2>&1 | grep 'Thread model: posix'
           wine --version
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
           repository: bitcoin/bitcoin
           path: bitcoin-src
           fetch-depth: 0
       - name: Cache depends
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             bitcoin-src/depends/built
