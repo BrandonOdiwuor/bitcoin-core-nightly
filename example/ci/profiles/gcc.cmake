@@ -1,0 +1,1 @@
+set(CDASH_COMPILER gcc)
