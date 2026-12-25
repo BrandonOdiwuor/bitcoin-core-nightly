@@ -1,0 +1,8 @@
+set(CDASH_CROSS_LABEL aarch64)
+set(CDASH_CROSS_HOST aarch64-linux-gnu)
+set(CDASH_CROSS_EMU_KIND qemu)
+set(CDASH_CROSS_EMU_NAMES qemu-aarch64-static qemu-aarch64)
+set(CDASH_CROSS_BINFMT qemu-aarch64)
+set(CDASH_CROSS_SYSROOT /usr/aarch64-linux-gnu)
+set(CDASH_CROSS_LOADER lib/ld-linux-aarch64.so.1)
+cdash_use(cross)

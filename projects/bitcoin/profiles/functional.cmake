@@ -1,0 +1,16 @@
+# Functional tests. Needs a tree with bitcoin/bitcoin#35762 and CMake 4.4.
+cdash_configure(
+  -DBUILD_TESTS=OFF
+  -DBUILD_FUNCTIONAL_TESTS=ON
+  -DENABLE_WALLET=ON
+  -DBUILD_DAEMON=ON
+  -DBUILD_BENCH=ON
+  -DBUILD_TX=ON
+  -DBUILD_UTIL=ON
+  -DBUILD_UTIL_CHAINSTATE=ON
+  -DBUILD_WALLET_TOOL=ON
+  -DWITH_ZMQ=ON
+  -DENABLE_IPC=ON
+  -DBUILD_CLI=ON
+)
+cdash_tests(INCLUDE_LABEL functional EXCLUDE_LABEL extended)
