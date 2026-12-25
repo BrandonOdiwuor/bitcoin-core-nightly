@@ -29,7 +29,7 @@ jobs:
       matrix:
         profile: [default, asan, gcc]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: sudo apt-get update && sudo apt-get install -y clang ninja-build
       - uses: BrandonOdiwuor/bitcoin-core-nightly/core@master # better: a tag
         with:
