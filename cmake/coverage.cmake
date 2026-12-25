@@ -87,6 +87,15 @@ function(_coverage_report_and_submit)
     return()
   endif()
 
+  # llvm-cov takes the first program as an argument and the others with -object.
+  set(_cov_objects "")
+  foreach(_object IN LISTS _objects)
+    if(_cov_objects)
+      list(APPEND _cov_objects -object)
+    endif()
+    list(APPEND _cov_objects "${_object}")
+  endforeach()
+
   string(REPLACE ";" "\n" _profraw_txt "${_profraw}")
   file(WRITE "${CTEST_BINARY_DIRECTORY}/raw_profile_data_files.txt" "${_profraw_txt}\n")
   set(_profdata "${CTEST_BINARY_DIRECTORY}/coverage.profmerged")
@@ -106,7 +115,7 @@ function(_coverage_report_and_submit)
   set(_cob_rc "skipped")
   if(_merge_rc EQUAL 0)
     execute_process(
-      COMMAND "${LLVM_COV}" show ${_objects}
+      COMMAND "${LLVM_COV}" show ${_cov_objects}
               -instr-profile=${_profdata}
               -ignore-filename-regex=${_ignore}
               ${_cov_sources}
@@ -114,7 +123,7 @@ function(_coverage_report_and_submit)
               -show-expansions -output-dir=${_html}
       RESULT_VARIABLE _show_rc)
     execute_process(
-      COMMAND "${LLVM_COV}" export ${_objects}
+      COMMAND "${LLVM_COV}" export ${_cov_objects}
               -instr-profile=${_profdata}
               -ignore-filename-regex=${_ignore}
               ${_cov_sources}
@@ -122,7 +131,7 @@ function(_coverage_report_and_submit)
       OUTPUT_FILE "${CTEST_BINARY_DIRECTORY}/coverage.lcov"
       RESULT_VARIABLE _export_rc)
     execute_process(
-      COMMAND "${LLVM_COV}" report ${_objects}
+      COMMAND "${LLVM_COV}" report ${_cov_objects}
               -instr-profile=${_profdata}
               -ignore-filename-regex=${_ignore}
               ${_cov_sources}
@@ -176,6 +185,7 @@ function(run_unit_coverage)
 
   set(_objects "${CTEST_BINARY_DIRECTORY}/bin/test_bitcoin")
   _coverage_report_and_submit()
+  set(coverage_result "${coverage_result}" PARENT_SCOPE)
 endfunction()
 
 # Runs the functional tests with profiling enabled.
@@ -207,6 +217,7 @@ function(run_functional_coverage)
     "${CTEST_BINARY_DIRECTORY}/bin/bitcoin-wallet"
   )
   _coverage_report_and_submit()
+  set(coverage_result "${coverage_result}" PARENT_SCOPE)
 endfunction()
 
 # Configure options for the fuzz-coverage profile, appended to <out_var>.
