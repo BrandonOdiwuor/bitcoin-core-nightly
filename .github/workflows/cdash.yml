@@ -5,369 +5,100 @@ on:
   schedule:
     - cron: "0 2 * * *"
   push:
+    branches: [master]
     paths:
-      - "cmake/**"
+      - "core/**"
+      - "projects/bitcoin/**"
       - ".github/workflows/cdash.yml"
+      - "!**/*.md"
 
+# The event name keeps a push or a manual run from cancelling the nightly.
 concurrency:
-  group: cdash-${{ github.ref }}
+  group: cdash-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
-  CTEST_SUBMIT_URL: ${{ vars.CTEST_SUBMIT_URL }}
+  PACKAGES: >-
+    build-essential cmake ninja-build clang pkg-config python3
+    libevent-dev libboost-dev libsqlite3-dev libzmq3-dev capnproto libcapnp-dev
 
 jobs:
   unit:
-    name: unit (${{ matrix.profile }})
+    name: ${{ matrix.profile }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 180
+    timeout-minutes: ${{ matrix.timeout || 180 }}
     strategy:
       fail-fast: false
       matrix:
-        profile: [unit, unit-nowallet, unit-asan, unit-ubsan, unit-gcc]
+        # To turn a profile off, remove it here.
+        include:
+          - profile: unit
+          - profile: unit-nowallet
+          - profile: unit-gcc
+          - profile: unit-asan
+          - profile: unit-ubsan
+          - { profile: unit-tsan, jobs: 2, timeout: 360 }
+          - { profile: unit-valgrind, jobs: 1, timeout: 480, packages: valgrind }
+          - { profile: unit-coverage, packages: llvm }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build g++ clang \
-            pkg-config python3 \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          COMPILER=clang
-          if [ "${{ matrix.profile }}" = "unit-gcc" ]; then
-            COMPILER=gcc
-          fi
-          echo "name=${OS}-${ARCH}-${COMPILER}-${{ matrix.profile }}-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=${{ matrix.profile }} \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  coverage:
-    name: unit-coverage
-    runs-on: ubuntu-26.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+          sudo apt-get install -y --no-install-recommends $PACKAGES ${{ matrix.packages }}
+      - uses: ./core
         with:
-          repository: bitcoin/bitcoin
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang llvm \
-            pkg-config python3 \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-unit-coverage-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=unit-coverage \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  tsan:
-    name: unit-tsan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: bitcoin/bitcoin
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang \
-            pkg-config python3 \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-unit-tsan-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=unit-tsan \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCDASH_JOBS=2 \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  valgrind:
-    name: unit-valgrind
-    runs-on: ubuntu-26.04
-    timeout-minutes: 480
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: bitcoin/bitcoin
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang valgrind \
-            pkg-config python3 \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-unit-valgrind-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=unit-valgrind \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCDASH_JOBS=1 \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+          config: projects/bitcoin
+          profile: ${{ matrix.profile }}
+          source: bitcoin-src
+          jobs: ${{ matrix.jobs }}
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
 
   functional:
-    name: functional
+    name: ${{ matrix.profile }}
     runs-on: ubuntu-26.04
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [functional, functional-asan, functional-ubsan, functional-coverage]
+    env:
+      PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin-src/releases
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
           ref: refs/pull/35762/head
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang \
-            pkg-config python3 python3-pip python3-zmq \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
+          sudo apt-get install -y --no-install-recommends $PACKAGES llvm python3-pip python3-zmq
           pip3 install --user 'pycapnp==2.2.1'
-
-      - name: Show CMake version
-        run: cmake --version
-
       - name: Previous-release binaries
-        run: python3 test/get_previous_releases.py -t "$PWD/releases"
-        working-directory: bitcoin
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-functional-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        env:
-          PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin/releases
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=functional \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  functional-asan:
-    name: functional-asan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+        run: python3 test/get_previous_releases.py -t "$PREVIOUS_RELEASES_DIR"
+        working-directory: bitcoin-src
+      - uses: ./core
         with:
-          repository: bitcoin/bitcoin
-          ref: refs/pull/35762/head
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang \
-            pkg-config python3 python3-pip python3-zmq \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-          pip3 install --user 'pycapnp==2.2.1'
-
-      - name: Previous-release binaries
-        run: python3 test/get_previous_releases.py -t "$PWD/releases"
-        working-directory: bitcoin
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-functional-asan-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        env:
-          PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin/releases
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=functional-asan \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  functional-ubsan:
-    name: functional-ubsan
-    runs-on: ubuntu-26.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: bitcoin/bitcoin
-          ref: refs/pull/35762/head
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang \
-            pkg-config python3 python3-pip python3-zmq \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-          pip3 install --user 'pycapnp==2.2.1'
-
-      - name: Previous-release binaries
-        run: python3 test/get_previous_releases.py -t "$PWD/releases"
-        working-directory: bitcoin
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-functional-ubsan-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        env:
-          PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin/releases
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=functional-ubsan \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
-
-  functional-coverage:
-    name: functional-coverage
-    runs-on: ubuntu-26.04
-    timeout-minutes: 360
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/checkout@v4
-        with:
-          repository: bitcoin/bitcoin
-          ref: refs/pull/35762/head
-          path: bitcoin
-          fetch-depth: 0
-
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build clang llvm \
-            pkg-config python3 python3-pip python3-zmq \
-            libevent-dev libboost-dev libsqlite3-dev libzmq3-dev \
-            capnproto libcapnp-dev
-          pip3 install --user 'pycapnp==2.2.1'
-
-      - name: Previous-release binaries
-        run: python3 test/get_previous_releases.py -t "$PWD/releases"
-        working-directory: bitcoin
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-functional-coverage-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        env:
-          PREVIOUS_RELEASES_DIR: ${{ github.workspace }}/bitcoin/releases
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=functional-coverage \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+          config: projects/bitcoin
+          profile: ${{ matrix.profile }}
+          source: bitcoin-src
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
 
   fuzz-coverage:
+    name: fuzz-coverage
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
@@ -375,45 +106,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
-        # Only fuzz_corpora/ (several GB), not the rest of qa-assets.
+      # Only fuzz_corpora/ (several GB), not the rest of qa-assets.
       - name: Fetch fuzz corpora (sparse qa-assets)
         run: |
           git clone --depth=1 --filter=blob:none --sparse \
             https://github.com/bitcoin-core/qa-assets.git qa-assets
           git -C qa-assets sparse-checkout set fuzz_corpora
           du -sh qa-assets/fuzz_corpora
-
       - name: Install packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build clang llvm \
-            pkg-config python3 \
-            libevent-dev libboost-dev
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          ARCH=$(uname -m)
-          echo "name=${OS}-${ARCH}-clang-fuzz-coverage-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=fuzz-coverage \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL" \
-            -DCDASH_FUZZ_TARGETS=ALL \
-            -DCDASH_FUZZ_CORPUS_DIR="$PWD/qa-assets" \
-            -DCDASH_FUZZ_MAX_INPUTS=0 \
+            pkg-config python3 libevent-dev libboost-dev
+      - uses: ./core
+        with:
+          config: projects/bitcoin
+          profile: fuzz-coverage
+          source: bitcoin-src
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
+          extra-args: |
+            -DCDASH_FUZZ_TARGETS=ALL
+            -DCDASH_FUZZ_CORPUS_DIR=${{ github.workspace }}/qa-assets
+            -DCDASH_FUZZ_MAX_INPUTS=0
             -DCDASH_FUZZ_TIMEOUT=600
+
   cross-aarch64:
     name: cross-aarch64
     runs-on: ubuntu-26.04
@@ -423,9 +143,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
       - name: Install packages
         run: |
           sudo apt-get update
@@ -436,38 +155,28 @@ jobs:
             curl ca-certificates make automake autoconf libtool bison \
             patch xz-utils bzip2
           ls /proc/sys/fs/binfmt_misc/qemu-aarch64* || true
-
       - name: Cache depends
         uses: actions/cache@v4
         with:
           path: |
-            bitcoin/depends/built
-            bitcoin/depends/sources
-          key: depends-aarch64-linux-gnu-${{ runner.os }}-${{ hashFiles('bitcoin/depends/Makefile', 'bitcoin/depends/*.mk', 'bitcoin/depends/packages/**', 'bitcoin/depends/patches/**') }}
+            bitcoin-src/depends/built
+            bitcoin-src/depends/sources
+          key: depends-aarch64-linux-gnu-${{ runner.os }}-${{ hashFiles('bitcoin-src/depends/Makefile', 'bitcoin-src/depends/*.mk', 'bitcoin-src/depends/packages/**', 'bitcoin-src/depends/patches/**') }}
           restore-keys: |
             depends-aarch64-linux-gnu-${{ runner.os }}-
-
       - name: Build depends (aarch64-linux-gnu)
         run: |
-          make -C bitcoin/depends HOST=aarch64-linux-gnu NO_QT=1 -j"$(nproc)"
-          test -f bitcoin/depends/aarch64-linux-gnu/toolchain.cmake
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          echo "name=${OS}-aarch64-gcc-cross-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=cross-aarch64 \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCDASH_CROSS_TIMEOUT=600 \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+          make -C bitcoin-src/depends HOST=aarch64-linux-gnu NO_QT=1 -j"$(nproc)"
+          test -f bitcoin-src/depends/aarch64-linux-gnu/toolchain.cmake
+      - uses: ./core
+        with:
+          config: projects/bitcoin
+          profile: cross-aarch64
+          source: bitcoin-src
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
+          extra-args: |
+            -DCDASH_CROSS_TIMEOUT=600
 
   cross-arm:
     name: cross-arm
@@ -478,9 +187,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
       - name: Install packages
         run: |
           sudo apt-get update
@@ -491,58 +199,45 @@ jobs:
             curl ca-certificates make automake autoconf libtool bison \
             patch xz-utils bzip2
           ls /proc/sys/fs/binfmt_misc/qemu-arm
-
       - name: Cache depends
         uses: actions/cache@v4
         with:
           path: |
-            bitcoin/depends/built
-            bitcoin/depends/sources
-          key: depends-arm-linux-gnueabihf-${{ runner.os }}-${{ hashFiles('bitcoin/depends/Makefile', 'bitcoin/depends/*.mk', 'bitcoin/depends/packages/**', 'bitcoin/depends/patches/**') }}
+            bitcoin-src/depends/built
+            bitcoin-src/depends/sources
+          key: depends-arm-linux-gnueabihf-${{ runner.os }}-${{ hashFiles('bitcoin-src/depends/Makefile', 'bitcoin-src/depends/*.mk', 'bitcoin-src/depends/packages/**', 'bitcoin-src/depends/patches/**') }}
           restore-keys: |
             depends-arm-linux-gnueabihf-${{ runner.os }}-
-
       - name: Build depends (arm-linux-gnueabihf)
         run: |
-          make -C bitcoin/depends HOST=arm-linux-gnueabihf NO_QT=1 -j"$(nproc)"
-          test -f bitcoin/depends/arm-linux-gnueabihf/toolchain.cmake
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          echo "name=${OS}-arm-gcc-cross-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=cross-arm \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCDASH_CROSS_TIMEOUT=600 \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+          make -C bitcoin-src/depends HOST=arm-linux-gnueabihf NO_QT=1 -j"$(nproc)"
+          test -f bitcoin-src/depends/arm-linux-gnueabihf/toolchain.cmake
+      - uses: ./core
+        with:
+          config: projects/bitcoin
+          profile: cross-arm
+          source: bitcoin-src
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
+          extra-args: |
+            -DCDASH_CROSS_TIMEOUT=600
 
   cross-win64:
     name: cross-win64
     runs-on: ubuntu-26.04
     # Ubuntu 26.04 ships no UCRT MinGW GCC (no g++-mingw-w64-ucrt64), so this
-    # job runs in a Debian 13 container
+    # job runs in a Debian 13 container.
     container: debian:trixie
     timeout-minutes: 180
     env:
       DEBIAN_FRONTEND: noninteractive
-      # Wine needs a UTF-8 locale, or the non-ASCII path tests
-      # (dbwrapper_tests, fs_tests) fail.
+      # Wine needs a UTF-8 locale, or the non-ASCII path tests fail.
       LANG: C.UTF-8
+      LC_ALL: C.UTF-8
     steps:
       - name: Install packages
         run: |
           apt-get update
-          # g++-mingw-w64-ucrt64 is built with the posix thread model, which
-          # depends requires; no update-alternatives step is needed. wine runs
-          # the unit tests (64-bit only, no wine32/i386 multiarch needed).
           apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build g++ pkg-config python3 git \
             g++-mingw-w64-ucrt64 binutils-mingw-w64-ucrt64 wine wine64 \
@@ -551,42 +246,31 @@ jobs:
           git config --global --add safe.directory '*'
           x86_64-w64-mingw32ucrt-g++ -v 2>&1 | grep 'Thread model: posix'
           wine --version
-
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bitcoin/bitcoin
-          path: bitcoin
+          path: bitcoin-src
           fetch-depth: 0
-
       - name: Cache depends
         uses: actions/cache@v4
         with:
           path: |
-            bitcoin/depends/built
-            bitcoin/depends/sources
-          key: depends-x86_64-w64-mingw32ucrt-${{ runner.os }}-${{ hashFiles('bitcoin/depends/Makefile', 'bitcoin/depends/*.mk', 'bitcoin/depends/packages/**', 'bitcoin/depends/patches/**') }}
+            bitcoin-src/depends/built
+            bitcoin-src/depends/sources
+          key: depends-x86_64-w64-mingw32ucrt-${{ runner.os }}-${{ hashFiles('bitcoin-src/depends/Makefile', 'bitcoin-src/depends/*.mk', 'bitcoin-src/depends/packages/**', 'bitcoin-src/depends/patches/**') }}
           restore-keys: |
             depends-x86_64-w64-mingw32ucrt-${{ runner.os }}-
-
       - name: Build depends (x86_64-w64-mingw32ucrt)
         run: |
-          make -C bitcoin/depends HOST=x86_64-w64-mingw32ucrt NO_QT=1 -j"$(nproc)"
-          test -f bitcoin/depends/x86_64-w64-mingw32ucrt/toolchain.cmake
-
-      - name: Set build name
-        id: buildname
-        run: |
-          OS=$(uname -s | tr '[:upper:]' '[:lower:]')
-          echo "name=${OS}-win64-gcc-cross-ninja" >> "$GITHUB_OUTPUT"
-
-      - name: Run dashboard
-        run: |
-          BITCOIN_SOURCE_DIR="$PWD/bitcoin" \
-            ctest -S "$PWD/cmake/cdash.cmake" -V \
-            -DCDASH_PROFILE=cross-win64 \
-            -DCTEST_BUILD_NAME="${{ steps.buildname.outputs.name }}" \
-            -DCDASH_MODEL=${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }} \
-            -DCDASH_SUBMIT=ON \
-            -DCDASH_CROSS_TIMEOUT=600 \
-            -DCTEST_SUBMIT_URL="$CTEST_SUBMIT_URL"
+          make -C bitcoin-src/depends HOST=x86_64-w64-mingw32ucrt NO_QT=1 -j"$(nproc)"
+          test -f bitcoin-src/depends/x86_64-w64-mingw32ucrt/toolchain.cmake
+      - uses: ./core
+        with:
+          config: projects/bitcoin
+          profile: cross-win64
+          source: bitcoin-src
+          submit: "true"
+          submit-url: ${{ vars.CTEST_SUBMIT_URL }}
+          extra-args: |
+            -DCDASH_CROSS_TIMEOUT=600
