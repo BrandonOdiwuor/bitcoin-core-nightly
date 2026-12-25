@@ -35,6 +35,7 @@ function(functional_coverage_configure_options out_var)
     "-DENABLE_WALLET=ON"
     "-DBUILD_DAEMON=ON"
     "-DBUILD_BENCH=ON"
+    "-DBUILD_TX=ON"
     "-DBUILD_UTIL=ON"
     "-DBUILD_UTIL_CHAINSTATE=ON"
     "-DBUILD_WALLET_TOOL=ON"
