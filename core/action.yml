@@ -1,0 +1,81 @@
+name: CTest nightly runner
+description: Build and test a CMake project with one profile, and submit results to CDash
+inputs:
+  config:
+    description: Directory with project.cmake and profiles/
+    required: true
+  profile:
+    description: Profile to run
+    required: true
+  source:
+    description: Source tree of the project
+    default: .
+  submit:
+    description: Whether to submit results to CDash ('true' or 'false')
+    default: "true"
+  submit-url:
+    description: CDash submit URL (required when submit is 'true')
+    default: ""
+  model:
+    description: CDash model ('Nightly' or 'Experimental'). Empty uses Nightly on schedule, Experimental otherwise.
+    default: ""
+  build-name:
+    description: Override CTEST_BUILD_NAME. Empty uses the profile default.
+    default: ""
+  jobs:
+    description: Parallel jobs. Empty uses every processor.
+    default: ""
+  continue-on-failure:
+    description: Run tests even if the build fails ('true' or 'false')
+    default: "false"
+  extra-args:
+    description: Extra CTest -D arguments, one per line
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        PROFILE: ${{ inputs.profile }}
+        SOURCE: ${{ inputs.source }}
+        SUBMIT: ${{ inputs.submit }}
+        SUBMIT_URL: ${{ inputs.submit-url }}
+        INPUT_MODEL: ${{ inputs.model }}
+        DEFAULT_MODEL: ${{ github.event_name == 'schedule' && 'Nightly' || 'Experimental' }}
+        BUILD_NAME: ${{ inputs.build-name }}
+        CDASH_JOBS: ${{ inputs.jobs }}
+        CONTINUE_ON_FAILURE: ${{ inputs.continue-on-failure }}
+        EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        set -euo pipefail
+        MODEL="${INPUT_MODEL:-$DEFAULT_MODEL}"
+        args=(-DCDASH_CONFIG="$CONFIG" -DCDASH_PROFILE="$PROFILE" -DCDASH_MODEL="$MODEL"
+              -DCTEST_SOURCE_DIRECTORY="$SOURCE")
+        if [ "$SUBMIT" = "true" ]; then
+          if [ -z "$SUBMIT_URL" ]; then
+            echo "::error::submit is 'true' but submit-url is empty. Set vars.CTEST_SUBMIT_URL or pass submit: 'false'." >&2
+            exit 1
+          fi
+          args+=(-DCDASH_SUBMIT=ON -DCTEST_SUBMIT_URL="$SUBMIT_URL")
+        elif [ "$SUBMIT" = "false" ]; then
+          args+=(-DCDASH_SUBMIT=OFF)
+        else
+          echo "::error::submit must be 'true' or 'false', got '$SUBMIT'" >&2
+          exit 1
+        fi
+        if [ -n "$BUILD_NAME" ]; then
+          args+=(-DCTEST_BUILD_NAME="$BUILD_NAME")
+        fi
+        if [ "$CONTINUE_ON_FAILURE" = "true" ]; then
+          args+=(-DCDASH_CONTINUE_ON_FAILURE=ON)
+        elif [ "$CONTINUE_ON_FAILURE" != "false" ] && [ -n "$CONTINUE_ON_FAILURE" ]; then
+          echo "::error::continue-on-failure must be 'true' or 'false', got '$CONTINUE_ON_FAILURE'" >&2
+          exit 1
+        fi
+        if [ -n "$EXTRA_ARGS" ]; then
+          while IFS= read -r line; do
+            [ -n "$line" ] && args+=("$line")
+          done <<< "$EXTRA_ARGS"
+        fi
+        ctest -S "$GITHUB_ACTION_PATH/cdash.cmake" -V "${args[@]}"
