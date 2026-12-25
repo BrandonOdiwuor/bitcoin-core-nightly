@@ -1,0 +1,6 @@
+set(CDASH_CROSS_LABEL win64)
+set(CDASH_CROSS_HOST x86_64-w64-mingw32ucrt) # UCRT, as Bitcoin Core's depends/CI use
+set(CDASH_CROSS_EMU_KIND wine)
+set(CDASH_CROSS_EMU_NAMES wine64 wine)
+set(CDASH_CROSS_CONFIGURE_OPTIONS -DENABLE_IPC=OFF -DWITH_USDT=OFF -DREDUCE_EXPORTS=ON)
+cdash_use(cross)
