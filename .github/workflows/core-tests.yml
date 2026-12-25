@@ -1,0 +1,40 @@
+name: core-tests
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ["core/**", "example/**", "projects/**", "tests/**", ".github/workflows/core-tests.yml"]
+  pull_request:
+    paths: ["core/**", "example/**", "projects/**", "tests/**", ".github/workflows/core-tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build clang llvm valgrind python3
+      - name: Run core tests
+        run: tests/core.sh
+      - name: Run Bitcoin profile checks
+        run: tests/bitcoin_profiles.sh
+      - name: Coverage (real Clang/LLVM)
+        run: |
+          ctest -S core/cdash.cmake -V -DCDASH_CONFIG=example/ci \
+            -DCDASH_PROFILE=coverage -DCDASH_SUBMIT=OFF
+          test -f example/build-coverage/coverage_html/index.html
+          test -f example/build-coverage/coverage.xml
+          test -f example/build-coverage/coverage_summary.txt
+          python3 -c '
+          import json
+          d = json.load(open("example/build-coverage/cdash-result.json"))
+          assert d["category"] == "success", d
+          assert d["coverage"]["status"] == "ok", d
+          '
