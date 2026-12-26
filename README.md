@@ -31,10 +31,10 @@ git clone https://github.com/BrandonOdiwuor/bitcoin-core-nightly.git
 cd bitcoin-core-nightly
 
 export BITCOIN_SOURCE_DIR="$PWD/../bitcoin"
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=unit -DCDASH_SUBMIT=OFF
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=unit -DCDASH_SUBMIT=OFF
 ```
 
-The last lines of the log give the outcome (`CDash result: ...`). The build is in `../bitcoin/build-unit`, with a summary in `cdash-result.json`.
+The last lines of the log give the outcome (`CDash result: ...`). The build is in `../bitcoin/build-unit`, with a summary in `cdash-result.json`. To see the settings without building anything, add `-DCDASH_DRY_RUN=ON`.
 
 > [!NOTE]
 > `CDASH_SUBMIT` defaults to `ON`. Without `-DCDASH_SUBMIT=OFF` or a submit URL, the driver submits to `http://127.0.0.1:8080`, and the run fails with a submission error if no CDash is listening there.
@@ -103,9 +103,9 @@ How far back you can look depends on how long the CDash server keeps builds.
 
 ### Schedule
 
-The [workflow](.github/workflows/cdash.yml) is scheduled daily at 02:00 UTC, but GitHub often starts it hours later. It also runs on pushes that change `cmake/**` or the workflow itself, and can be started by hand.
+The [workflow](.github/workflows/cdash.yml) is scheduled daily at 02:00 UTC, but GitHub often starts it hours later. It also runs on pushes to `master` that change `core/`, `projects/bitcoin/` or the workflow itself, and can be started by hand.
 
-A new run cancels one already in progress on the same branch, so pushing to `master` can cancel that day's nightly.
+A push cancels an earlier push run that is still in progress, but never the nightly.
 
 ## Running other profiles
 
@@ -125,7 +125,7 @@ Each profile builds in `<bitcoin>/build-<profile>`, and later runs reuse that di
 No extra setup beyond the packages:
 
 ```sh
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=unit-asan -DCDASH_SUBMIT=OFF
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=unit-asan -DCDASH_SUBMIT=OFF
 ```
 
 ThreadSanitizer and Valgrind runs are heavy, so CI limits them with `-DCDASH_JOBS=2` and `-DCDASH_JOBS=1`.
@@ -133,7 +133,7 @@ ThreadSanitizer and Valgrind runs are heavy, so CI limits them with `-DCDASH_JOB
 ### Unit test coverage
 
 ```sh
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=unit-coverage -DCDASH_SUBMIT=OFF
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=unit-coverage -DCDASH_SUBMIT=OFF
 ```
 
 Open `../bitcoin/build-unit-coverage/coverage_html/index.html` for the report.
@@ -149,7 +149,7 @@ git -C "$BITCOIN_SOURCE_DIR" checkout pr-35762
 export PREVIOUS_RELEASES_DIR="$BITCOIN_SOURCE_DIR/releases"
 (cd "$BITCOIN_SOURCE_DIR" && python3 test/get_previous_releases.py -t "$PREVIOUS_RELEASES_DIR")
 
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=functional -DCDASH_SUBMIT=OFF
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=functional -DCDASH_SUBMIT=OFF
 ```
 
 ### Fuzz coverage
@@ -161,7 +161,8 @@ git clone --depth=1 --filter=blob:none --sparse \
   https://github.com/bitcoin-core/qa-assets.git ../qa-assets
 git -C ../qa-assets sparse-checkout set fuzz_corpora
 
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=fuzz-coverage -DCDASH_SUBMIT=OFF \
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin \
+  -DCDASH_PROFILE=fuzz-coverage -DCDASH_SUBMIT=OFF \
   -DCDASH_FUZZ_CORPUS_DIR="$PWD/../qa-assets" \
   -DCDASH_FUZZ_TARGETS=ALL -DCDASH_FUZZ_MAX_INPUTS=0 -DCDASH_FUZZ_TIMEOUT=600
 ```
@@ -174,7 +175,7 @@ Build the dependencies first, then run the profile:
 
 ```sh
 make -C "$BITCOIN_SOURCE_DIR/depends" HOST=aarch64-linux-gnu NO_QT=1 -j"$(nproc)"
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=cross-aarch64 -DCDASH_SUBMIT=OFF
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=cross-aarch64 -DCDASH_SUBMIT=OFF
 ```
 
 Use the `HOST` from the [target column](#cross-compiled) for the other profiles.
@@ -188,7 +189,7 @@ Use the `HOST` from the [target column](#cross-compiled) for the other profiles.
 Pass the submit URL of a CDash project, including `?project=<name>`:
 
 ```sh
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=unit \
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=unit \
   -DCTEST_SUBMIT_URL='https://cdash.example.org/submit.php?project=my-project'
 ```
 
@@ -221,7 +222,7 @@ Start it with `docker compose up -d`, open a shell with `docker compose exec cda
 # The mounted checkout belongs to another user, which git rejects by default.
 git config --global --add safe.directory '*'
 
-ctest -S cmake/cdash.cmake -V -DCDASH_PROFILE=unit \
+ctest -S core/cdash.cmake -V -DCDASH_CONFIG=projects/bitcoin -DCDASH_PROFILE=unit \
   -DCTEST_SUBMIT_URL='http://host.docker.internal:8080/submit.php?project=core'
 ```
 
@@ -233,12 +234,16 @@ Pass options to `ctest -S` with `-D`. Those marked † can also be set as enviro
 
 | Option | Default | Description |
 |---|---|---|
+| `CDASH_CONFIG` | none, required | Directory with the project settings and profiles: `projects/bitcoin` |
 | `CDASH_PROFILE` | `unit` | [Profile](#profiles) to run |
 | `CDASH_SUBMIT` | `ON` | Submit results to CDash |
 | `CTEST_SUBMIT_URL` | `http://127.0.0.1:8080/submit.php?project=core` | Where to submit |
 | `CDASH_MODEL` | `Experimental` | `Experimental` or `Nightly` |
-| `CTEST_BUILD_NAME` | `<os>-<arch>-<compiler>-<profile>-ninja` | Build name on CDash. `<arch>` is the host, so set this to match CI for cross profiles. |
+| `CTEST_BUILD_NAME` | set by the profile | [Build name](#reading-the-results) on CDash |
 | `CDASH_JOBS` † | number of processors | Parallel build and test jobs |
+| `CDASH_COMPILER` | set by the profile | `clang` or `gcc`, optionally with a version, such as `clang-21` |
+| `CDASH_CONFIGURE_OPTIONS` | none | Extra CMake options, separated by semicolons. They override the profile's. |
+| `CDASH_DRY_RUN` | `OFF` | Print the settings and stop |
 | `CDASH_CONTINUE_ON_FAILURE` | `OFF` | Run the tests even if the build failed, for debugging |
 | `CDASH_INSTRUMENTATION` | `ON` | Send build timing data (CMake 4.0 or newer) |
 
@@ -262,7 +267,12 @@ Pass options to `ctest -S` with `-D`. Those marked † can also be set as enviro
 
 ## How it works
 
-Every profile runs the same CTest script, [`cmake/cdash.cmake`](cmake/cdash.cmake):
+The code has two parts:
+
+- **[`core/`](core)** builds, tests and submits any CMake project. Nothing in it is specific to Bitcoin Core, so other projects can use it too: see [its README](core/README.md).
+- **[`projects/bitcoin/`](projects/bitcoin)** holds the Bitcoin Core settings, with one file per profile.
+
+Every profile runs the same script, [`core/cdash.cmake`](core/cdash.cmake):
 
 1. **Update:** record the Bitcoin Core revision being tested.
 2. **Configure:** run CMake with the profile's options. If this fails, the remaining stages are skipped.
@@ -272,12 +282,15 @@ Every profile runs the same CTest script, [`cmake/cdash.cmake`](cmake/cdash.cmak
 
 Each stage is submitted as it finishes, including one that failed, so CDash shows how far a run got.
 
-| File | Purpose |
+| Path | Purpose |
 |---|---|
-| [`cmake/cdash.cmake`](cmake/cdash.cmake) | The driver: profiles, stages, failure handling |
-| [`cmake/coverage.cmake`](cmake/coverage.cmake) | Coverage for the unit, functional and fuzz profiles |
-| [`cmake/llvm_cov_to_cobertura.py`](cmake/llvm_cov_to_cobertura.py) | LCOV to Cobertura converter |
-| [`cmake/enable_launchers.cmake`](cmake/enable_launchers.cmake) | Turns on CTest launchers, for detailed build errors on CDash |
+| [`core/cdash.cmake`](core/cdash.cmake) | Runs the stages above |
+| [`core/features/`](core/features) | Sanitizers, Valgrind and coverage |
+| [`core/action.yml`](core/action.yml) | GitHub action that runs one profile |
+| [`projects/bitcoin/project.cmake`](projects/bitcoin/project.cmake) | Settings shared by every profile |
+| [`projects/bitcoin/profiles/`](projects/bitcoin/profiles) | One file per profile |
+| [`projects/bitcoin/features/`](projects/bitcoin/features) | Cross-compiling and fuzz coverage |
+| [`example/`](example), [`tests/`](tests) | A small project, and the tests that use it |
 | [`.github/workflows/cdash.yml`](.github/workflows/cdash.yml) | The nightly workflow |
 
 ### Exit codes
@@ -287,8 +300,9 @@ Each stage is submitted as it finishes, including one that failed, so CDash show
 | 0 | Success |
 | 10 | Configure failed |
 | 11 | Build failed |
-| 12 | Tests failed, or a memory checker found defects |
+| 12 | Tests failed, no tests ran, or a memory checker found defects |
 | 14 | Coverage processing failed |
+| 20 | A stage added by a feature failed |
 | 22 | Submission failed, or CDash returned no build ID (for example, because the project doesn't exist) |
 
 The first failed stage sets the code, so a test failure is never hidden by a submission failure. Before CMake 4.1, every failure exits with 255.
@@ -297,12 +311,21 @@ The same information is in `build-<profile>/cdash-result.json`. On GitHub Action
 
 ## Adding a profile
 
-1. In `cmake/cdash.cmake`, add the name to the comment on the first line, the list of valid profiles and the error message below it. Then add an `elseif` branch with the profile's CMake options.
-2. If it needs its own test step, add a branch to the test stage. Coverage logic goes in `cmake/coverage.cmake`.
-3. If it uses GCC, update the default build name, which otherwise says `clang`.
-4. Add a job to `.github/workflows/cdash.yml`, or add the name to the `unit` job's matrix if the packages are the same.
-5. Test it locally with `-DCDASH_SUBMIT=OFF`, then submit an `Experimental` run and check it on CDash.
-6. Add it to [Profiles](#profiles).
+1. Create `projects/bitcoin/profiles/<name>.cmake`. The file name is the profile name. For example, unit tests with GCC and AddressSanitizer:
+
+   ```cmake
+   cdash_extends(unit)
+   cdash_compiler(gcc)
+   cdash_use(asan)
+   ```
+
+   The [core README](core/README.md#add-a-profile) lists the other commands.
+2. Check the settings with `-DCDASH_DRY_RUN=ON`, then run it with `-DCDASH_SUBMIT=OFF`.
+3. Add the name to a matrix in [`cdash.yml`](.github/workflows/cdash.yml), or add a job if it needs its own setup steps.
+4. Add a line for it to [`tests/bitcoin_profiles.sh`](tests/bitcoin_profiles.sh), and run that script.
+5. Add it to [Profiles](#profiles).
+
+To stop running a profile, remove it from `cdash.yml`.
 
 ## Related projects
 
